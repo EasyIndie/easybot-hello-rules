@@ -1,0 +1,63 @@
+name: Publish Rule Pack
+
+on:
+  workflow_dispatch:
+    inputs:
+      easybot_ref:
+        description: EasyBot git ref providing easybot-plugin-sign (must include rules-pack --zip)
+        default: main
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PUBLISHER_PRIVATE_KEY: ${{ secrets.PUBLISHER_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - name: Install easybot-plugin-sign
+        run: |
+          [ -n "$PUBLISHER_PRIVATE_KEY" ] || { echo "Add repo secret PUBLISHER_PRIVATE_KEY first" >&2; exit 1; }
+          cargo install --git https://github.com/EasyIndie/EasyBot --rev "${{ inputs.easybot_ref || 'main' }}" --locked easybot-plugin-sign
+      - name: Sign and bundle rule pack
+        id: pack
+        run: |
+          set -euo pipefail
+          name=$(awk -F': *' '/^name:/{gsub(/["'\'' ]/,"",$2); print $2; exit}' plugin.yaml)
+          version=$(awk -F': *' '/^version:/{gsub(/["'\'' ]/,"",$2); print $2; exit}' plugin.yaml)
+          zip="${name}-${version}-rules.zip"
+          out=$(easybot-plugin-sign rules-pack --key "$PUBLISHER_PRIVATE_KEY" --publisher EasyIndie --dir . --zip "$zip")
+          echo "$out"
+          sha=$(printf '%s\n' "$out" | sed -n 's/.*sha256 \([0-9a-f]*\).*/\1/p')
+          size=$(stat -c%s "$zip")
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${zip}"
+          cat > easybot-plugin.json <<JSON
+          {
+            "schemaVersion": 1,
+            "name": "${name}",
+            "version": "${version}",
+            "sdkVersion": 1,
+            "publisher": "EasyIndie",
+            "tag": "${GITHUB_REF_NAME}",
+            "channel": "stable",
+            "kind": "rules",
+            "requires": { "easybot": ">=0.0.57" },
+            "changelog": "更新规则示例包",
+            "artifacts": {
+              "rules": { "url": "${url}", "size": ${size}, "sha256": "${sha}", "library": "${zip}" }
+            }
+          }
+          JSON
+          echo "zip=${zip}" >> "$GITHUB_OUTPUT"
+      - name: Publish release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7f5f2e60 # v2
+        with:
+          files: |
+            ${{ steps.pack.outputs.zip }}
+            easybot-plugin.json
